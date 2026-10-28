@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Loader2, Search } from "lucide-react";
 import { DEFAULT_WALLET, SAMPLE_QUERIES } from "@/lib/seed-data";
 import type {
@@ -34,27 +34,24 @@ export function SearchDashboard() {
   const [hint, setHint] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const [pending, startTransition] = useTransition();
-  const [bootstrapped, setBootstrapped] = useState(false);
+  const walletRef = useRef(wallet);
+  const valuationRef = useRef(valuationMode);
+  const sortRef = useRef(sortMode);
+  const queryRef = useRef(query);
+  const hasSearchedRef = useRef(hasSearched);
+  const bootstrappedRef = useRef(false);
 
-  useEffect(() => {
-    if (bootstrapped) return;
-    setBootstrapped(true);
-    const params = new URLSearchParams(window.location.search);
-    const q = params.get("q");
-    if (q) {
-      setQuery(q);
-      startTransition(() => {
-        void runSearch(q);
-      });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bootstrapped]);
+  walletRef.current = wallet;
+  valuationRef.current = valuationMode;
+  sortRef.current = sortMode;
+  queryRef.current = query;
+  hasSearchedRef.current = hasSearched;
 
   async function runSearch(
     nextQuery: string,
-    nextWallet = wallet,
-    nextValuation = valuationMode,
-    nextSort = sortMode
+    nextWallet = walletRef.current,
+    nextValuation = valuationRef.current,
+    nextSort = sortRef.current
   ) {
     const q = nextQuery.trim();
     if (!q) return;
@@ -93,11 +90,25 @@ export function SearchDashboard() {
     });
   }
 
+  useEffect(() => {
+    if (bootstrappedRef.current) return;
+    bootstrappedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("q");
+    if (q) {
+      setQuery(q);
+      startTransition(() => {
+        void runSearch(q);
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Recalculate when wallet / valuation / sort change after a successful search
   useEffect(() => {
-    if (!hasSearched || !query.trim()) return;
+    if (!hasSearchedRef.current || !queryRef.current.trim()) return;
     startTransition(() => {
-      void runSearch(query, wallet, valuationMode, sortMode);
+      void runSearch(queryRef.current, wallet, valuationMode, sortMode);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wallet, valuationMode, sortMode]);
