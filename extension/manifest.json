@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "StackScout: Price & Rewards Stack Optimizer",
+  "version": "1.0.0",
+  "description": "Detect product pages, sync card-linked offers, and open the best portal stack.",
+  "permissions": ["storage", "scripting", "alarms", "management"],
+  "host_permissions": [
+    "https://*.americanexpress.com/*",
+    "https://*.chase.com/*",
+    "https://*.citi.com/*",
+    "https://*.rakuten.com/*",
+    "https://*.topcashback.com/*",
+    "http://127.0.0.1:43123/*",
+    "http://localhost:43123/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "StackScout",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*"],
+      "js": ["pdp-detector.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://global.americanexpress.com/offers*",
+        "https://secure.chase.com/*"
+      ],
+      "js": ["clo-sync-worker.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
