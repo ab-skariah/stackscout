@@ -983,6 +983,8 @@ export const CARD_LINKED_OFFERS: CardLinkedOffer[] = [
     merchantId: "merch-crate",
     offerType: "PERCENT_BACK",
     minSpend: 0,
+    // Chase's Offers FAQ says the minimum purchase amount includes sales tax.
+    minSpendBasis: "MERCHANDISE_PLUS_TAX",
     rebateValue: 10,
     maxRebateCap: 30,
     isTargeted: true,

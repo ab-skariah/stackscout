@@ -3,17 +3,19 @@ import { getPortalRateAudit } from "../src/lib/exclusion-engine";
 import { extractRulesLocally } from "../src/lib/llm-extraction";
 import {
   DEFAULT_WALLET,
+  CARD_LINKED_OFFERS,
   LISTINGS,
   PORTAL_RATES,
   PRODUCTS,
 } from "../src/lib/seed-data";
 import {
   buildCheckoutRecipe,
+  qualifyingAmount,
   resolveProduct,
   searchAndStack,
 } from "../src/lib/stack-calculator";
 import { formatAge, isStale } from "../src/lib/utils";
-import type { UserWallet } from "../src/lib/types";
+import type { CardLinkedOffer, MinSpendBasis, UserWallet } from "../src/lib/types";
 
 // Fixed clock so offer expiry and promo windows don't make tests flaky.
 const NOW = new Date("2026-10-28T12:00:00Z");
@@ -165,11 +167,61 @@ describe("product resolution", () => {
   });
 });
 
-describe("checkout recipe", () => {
-  it("states the minimum spend against the full checkout total", () => {
+describe("minimum-spend basis", () => {
+  const amounts = { merchandise: 359, shipping: 10, tax: 28.72, gross: 397.72 };
+  const offer = (basis?: MinSpendBasis): CardLinkedOffer => ({
+    cloId: "test",
+    issuer: "AMEX_OFFERS",
+    merchantId: "merch-bloomies",
+    offerType: "STATEMENT_CREDIT",
+    minSpend: 380,
+    minSpendBasis: basis,
+    rebateValue: 50,
+    maxRebateCap: null,
+    isTargeted: true,
+    expirationDate: "2026-12-31",
+    description: "test offer",
+  });
+
+  it("measures each basis differently, defaulting to item price only", () => {
+    expect(qualifyingAmount(offer(), amounts)).toBe(359);
+    expect(qualifyingAmount(offer("MERCHANDISE"), amounts)).toBe(359);
+    expect(qualifyingAmount(offer("MERCHANDISE_PLUS_TAX"), amounts)).toBeCloseTo(387.72, 2);
+    expect(qualifyingAmount(offer("GROSS"), amounts)).toBeCloseTo(397.72, 2);
+  });
+
+  it("qualifies an offer only when its own basis meets the minimum", () => {
+    // Moccamaster at Bloomingdale's: $359 item, free shipping, ~$28.72 tax.
+    const run = (basis?: MinSpendBasis) => {
+      const test = { ...offer(basis), cloId: "test-min-spend" };
+      CARD_LINKED_OFFERS.push(test);
+      try {
+        return search("Technivorm Moccamaster", {
+          ownedCardIds: ["card-amex-plat"],
+          assumedTargetedCloIds: ["test-min-spend"],
+        })["Bloomingdale's"].clo;
+      } finally {
+        CARD_LINKED_OFFERS.pop();
+      }
+    };
+    expect(run("MERCHANDISE")).toBeNull(); // $359 < $380
+    expect(run("MERCHANDISE_PLUS_TAX")?.clo.cloId).toBe("test-min-spend"); // $387.72 >= $380
+    expect(run("GROSS")?.clo.cloId).toBe("test-min-spend");
+  });
+
+  it("applies percent-back to the same amount the minimum is measured on", () => {
+    const stack = search("Technivorm Moccamaster", {
+      ownedCardIds: ["card-chase-fu"],
+      assumedTargetedCloIds: ["clo-chase-crate-10pct"],
+    })["Crate & Barrel"];
+    // Chase counts sales tax; 10% of (359 + tax), capped at $30.
+    expect(stack.clo?.rebateValue).toBe(30);
+  });
+
+  it("explains the basis in the checkout recipe", () => {
     const stack = search("De'Longhi Magnifica")["Bloomingdale's"];
     const last = buildCheckoutRecipe(stack).at(-1)!;
-    expect(last.body).toContain("including tax and shipping");
+    expect(last.body).toContain("item price before tax and shipping");
     expect(last.body).not.toContain("pre-tax");
   });
 });
