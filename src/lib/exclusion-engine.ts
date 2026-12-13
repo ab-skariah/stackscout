@@ -15,6 +15,10 @@ import type {
   ValuationMode,
 } from "./types";
 
+function squash(text: string): string {
+  return text.toLowerCase().replace(/[\s-]+/g, "");
+}
+
 function getCategorySlug(categoryId: string): string | null {
   return CATEGORIES.find((c) => c.categoryId === categoryId)?.slug ?? null;
 }
@@ -53,7 +57,8 @@ export function resolvePortalRateForProduct(
   valuationMode: ValuationMode
 ): ResolvedPortalRate {
   const rules = getRulesForRate(rate.rateId);
-  const titleLower = `${product.title} ${listing.merchantSku}`.toLowerCase();
+  // Compared without spaces/hyphens so "pre-order", "preorder" and "Pre Order" match alike.
+  const searchable = [product.title, listing.merchantSku].map(squash);
   const categorySlugs = getCategoryAncestorSlugs(product.categoryId);
 
   let appliedRate = rate.baseFallbackRate;
@@ -79,7 +84,8 @@ export function resolvePortalRateForProduct(
       rules.find((r) => {
         if (r.rulePriority !== 2) return false;
         if (r.targetType !== "GIFT_CARD" && r.targetType !== "SKU_KEYWORD") return false;
-        return titleLower.includes(r.targetValue.toLowerCase());
+        const needle = squash(r.targetValue);
+        return searchable.some((text) => text.includes(needle));
       }) ?? null;
     if (step2) {
       appliedRate = step2.overrideRate;
