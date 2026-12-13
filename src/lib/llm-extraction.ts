@@ -96,6 +96,14 @@ export function hashTerms(rawTerms: string): string {
   return createHash("sha256").update(rawTerms).digest("hex");
 }
 
+const EXCLUDABLE_KEYWORDS: { value: string; pattern: RegExp }[] = [
+  { value: "Refurbished", pattern: /\brefurbished\b/i },
+  { value: "Pre-order", pattern: /\bpre[-\s]?orders?\b/i },
+  { value: "Subscription", pattern: /\bsubscriptions?\b/i },
+];
+const EXCLUSION_CUE =
+  /\b(?:exclud\w*|ineligible|not\s+(?:eligible|available|earned?)|no\s+(?:cash\s?back|rewards?|points))\b/i;
+
 const PROMO_MENTION = /promo(?:tional)?\s+codes?|coupons?|discount\s+codes?|vouchers?/i;
 const VOIDS_REWARDS =
   /\b(?:void\w*|invalidat\w*|forfeit\w*|disqualif\w*|not\s+(?:be\s+)?(?:eligible|earned?|tracked|valid|allowed|permitted|honou?red))\b/i;
@@ -189,6 +197,23 @@ export function extractRulesLocally(rawTerms: string): ExtractionResult {
       override_rate: 0,
       source_snippet: "Gift cards excluded",
       confidence_score: 1,
+    });
+  }
+
+  // Condition/format restrictions: only when a sentence says they are excluded
+  // ("Refurbished products excluded"), not when it gives them their own rate.
+  for (const keyword of EXCLUDABLE_KEYWORDS) {
+    const sentence = rawTerms
+      .split(/(?<=[.!?])\s+/)
+      .find((s) => keyword.pattern.test(s) && EXCLUSION_CUE.test(s));
+    if (!sentence) continue;
+    exclusion_rules.push({
+      rule_priority: 2,
+      target_type: "SKU_KEYWORD",
+      target_value: keyword.value,
+      override_rate: 0,
+      source_snippet: sentence.trim(),
+      confidence_score: 0.95,
     });
   }
 

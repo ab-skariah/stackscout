@@ -280,3 +280,53 @@ describe("quick wins", () => {
     expect(isStale("2026-10-25T12:00:00Z", now)).toBe(true);
   });
 });
+
+describe("refurbished and pre-order exclusions", () => {
+  function audit(portalId: string, title: string, listingId = "list-xm5-bestbuy") {
+    const product = PRODUCTS.find((p) => p.productId === "prod-sony-xm5")!;
+    const listing = LISTINGS.find((l) => l.listingId === listingId)!;
+    return getPortalRateAudit(
+      portalId,
+      listing.merchantId,
+      { ...product, title },
+      listing,
+      BASE_WALLET,
+      "POINTS_MILES"
+    );
+  }
+
+  it("TopCashback excludes refurbished items at Best Buy, but not new ones", () => {
+    const refurb = audit("portal-topcashback", "Sony WH-1000XM5 Headphones (Refurbished)");
+    expect(refurb?.appliedRate).toBe(0);
+    expect(refurb?.matchedRule?.targetValue).toBe("Refurbished");
+    expect(audit("portal-topcashback", "Sony WH-1000XM5 Headphones")?.appliedRate).toBe(1);
+  });
+
+  it("does not invent exclusions for portals whose terms don't list them", () => {
+    // Rakuten's seeded Best Buy terms say nothing about refurbished items.
+    expect(audit("portal-rakuten", "Sony WH-1000XM5 (Refurbished)")?.appliedRate).toBe(1);
+  });
+
+  it("matches keywords regardless of hyphens and spaces", () => {
+    const rate = audit("portal-rakuten", "Best Buy Gift-Card $50");
+    expect(rate?.matchedRule?.targetType).toBe("GIFT_CARD");
+  });
+
+  it("extracts refurbished / pre-order exclusions only when the terms exclude them", () => {
+    const rules = (terms: string) =>
+      extractRulesLocally(terms).exclusion_rules
+        .filter((r) => r.target_type === "SKU_KEYWORD")
+        .map((r) => r.target_value);
+    expect(rules("Up to 2%. Gift cards and refurbished products excluded.")).toEqual(["Refurbished"]);
+    expect(rules("Pre-orders are not eligible for cash back. Refurbished items earn 2%.")).toEqual(["Pre-order"]);
+    expect(rules("Up to 2% on everything.")).toEqual([]);
+  });
+
+  it("the seeded TopCashback terms text and rules agree", () => {
+    const rate = PORTAL_RATES.find((r) => r.rateId === "rate-tc-bestbuy")!;
+    const extracted = extractRulesLocally(rate.rawTermsText).exclusion_rules;
+    expect(extracted.some((r) => r.target_value === "Refurbished")).toBe(true);
+    expect(extracted.some((r) => r.target_type === "GIFT_CARD")).toBe(true);
+  });
+});
+

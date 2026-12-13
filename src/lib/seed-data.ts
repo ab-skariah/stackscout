@@ -531,7 +531,8 @@ export const PORTAL_RATES: PortalMerchantRate[] = [
     baseFallbackRate: 1.0,
     rateType: "PERCENTAGE",
     stacksWithPromoCodes: false,
-    rawTermsText: "Up to 2%. Consoles and Apple products: 0%. Other electronics: 1%.",
+    rawTermsText:
+      "Up to 2%. Consoles and Apple products: 0%. Other electronics: 1%. Gift cards and refurbished products excluded.",
     lastVerifiedAt: "2026-10-27T16:00:00Z",
   },
   {
@@ -738,6 +739,29 @@ export const EXCLUSION_RULES: PortalExclusionRule[] = [
     newCustomerOnly: false,
     sourceSnippet: "Other electronics: 1%",
     confidenceScore: 0.95,
+  },
+  // TopCashback's published Best Buy terms exclude gift cards and refurbished products
+  {
+    ruleId: "rule-tcbb-giftcard",
+    rateId: "rate-tc-bestbuy",
+    rulePriority: 2,
+    targetType: "GIFT_CARD",
+    targetValue: "Gift Card",
+    overrideRate: 0.0,
+    newCustomerOnly: false,
+    sourceSnippet: "Gift cards and refurbished products excluded",
+    confidenceScore: 1.0,
+  },
+  {
+    ruleId: "rule-tcbb-refurbished",
+    rateId: "rate-tc-bestbuy",
+    rulePriority: 2,
+    targetType: "SKU_KEYWORD",
+    targetValue: "Refurbished",
+    overrideRate: 0.0,
+    newCustomerOnly: false,
+    sourceSnippet: "Gift cards and refurbished products excluded",
+    confidenceScore: 1.0,
   },
   // TopCashback Crate gift cards
   {
