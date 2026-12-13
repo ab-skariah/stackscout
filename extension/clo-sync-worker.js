@@ -23,7 +23,13 @@ function scrapeVisibleOffers() {
   return offers;
 }
 
+function isOffersPage() {
+  return /offer/i.test(location.pathname + location.hash);
+}
+
 async function persist() {
+  // Never read page text outside an offers view (Chase matches broader banking pages).
+  if (!isOffersPage()) return;
   const offers = scrapeVisibleOffers();
   if (!offers.length) return;
   const existing = (await chrome.storage.local.get("syncedClos")).syncedClos || [];

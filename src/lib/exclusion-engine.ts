@@ -15,17 +15,6 @@ import type {
   ValuationMode,
 } from "./types";
 
-const SKU_KEYWORDS = [
-  "gift card",
-  "pre-order",
-  "preorder",
-  "refurbished",
-  "renewal",
-  "renewed",
-  "subscription",
-  "warranty plan",
-];
-
 function getCategorySlug(categoryId: string): string | null {
   return CATEGORIES.find((c) => c.categoryId === categoryId)?.slug ?? null;
 }
@@ -84,25 +73,14 @@ export function resolvePortalRateForProduct(
     appliedReason = `Brand exclusion matched: ${product.brandName} → ${appliedRate}%`;
   } else {
     // Step 2: SKU keyword / gift card
-    const keywordRule = rules.find((r) => {
-      if (r.rulePriority !== 2) return false;
-      if (r.targetType === "GIFT_CARD" || r.targetType === "SKU_KEYWORD") {
-        const needle = r.targetValue.toLowerCase();
-        return (
-          titleLower.includes(needle) ||
-          SKU_KEYWORDS.some((k) => titleLower.includes(k) && needle.includes(k.split(" ")[0]))
-        );
-      }
-      return false;
-    });
-
-    // Also fire gift-card rules when title contains gift card keywords even without exact match
-    const giftCardHit =
-      !keywordRule &&
-      SKU_KEYWORDS.some((k) => titleLower.includes(k)) &&
-      rules.find((r) => r.rulePriority === 2 && (r.targetType === "GIFT_CARD" || r.targetType === "SKU_KEYWORD"));
-
-    const step2 = keywordRule ?? giftCardHit ?? null;
+    // Each rule only fires on its own keyword, so e.g. a "Renewed" title never
+    // triggers a gift-card exclusion.
+    const step2 =
+      rules.find((r) => {
+        if (r.rulePriority !== 2) return false;
+        if (r.targetType !== "GIFT_CARD" && r.targetType !== "SKU_KEYWORD") return false;
+        return titleLower.includes(r.targetValue.toLowerCase());
+      }) ?? null;
     if (step2) {
       appliedRate = step2.overrideRate;
       matchedRule = step2;

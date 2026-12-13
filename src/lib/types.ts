@@ -157,6 +157,8 @@ export interface ResolvedCardSpend {
   hasPurchaseProtection: boolean;
   hasReturnProtection: boolean;
   paymentCaution?: string;
+  /** Payment method the chosen earn rate requires ("ANY" = enter the card directly). */
+  paymentReq: PaymentMethodReq;
 }
 
 export interface ResolvedClo {

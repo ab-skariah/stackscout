@@ -7,18 +7,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .catch((err) => sendResponse({ error: String(err) }));
     return true;
   }
-  if (message?.type === "CHECK_CONFLICTING_EXTENSIONS") {
-    chrome.management.getAll((exts) => {
-      const conflicts = exts
-        .filter((e) => e.enabled)
-        .filter((e) =>
-          /honey|capital one shopping|rakuten|retailmenot|pie/i.test(e.name)
-        )
-        .map((e) => ({ id: e.id, name: e.name }));
-      sendResponse({ conflicts });
-    });
-    return true;
-  }
 });
 
 async function resolveSku(payload) {
