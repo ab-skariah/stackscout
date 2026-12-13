@@ -131,9 +131,13 @@ export interface ResolvedPortalRate {
   portalName: string;
   rewardCurrency: string;
   headlineRate: number;
+  /** Rate earned on "all other purchases" when no exclusion rule applies. */
+  fallbackRate: number;
   appliedRate: number;
   rateType: RateType;
   stacksWithPromoCodes: boolean;
+  /** Portal sign-up promo for new members, if one is running. */
+  newUserBonus?: string;
   matchedRule: PortalExclusionRule | null;
   appliedReason: string;
   allRules: PortalExclusionRule[];

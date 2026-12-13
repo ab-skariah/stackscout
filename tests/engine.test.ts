@@ -4,6 +4,7 @@ import { extractRulesLocally } from "../src/lib/llm-extraction";
 import {
   DEFAULT_WALLET,
   LISTINGS,
+  PORTAL_RATES,
   PRODUCTS,
 } from "../src/lib/seed-data";
 import {
@@ -11,10 +12,13 @@ import {
   resolveProduct,
   searchAndStack,
 } from "../src/lib/stack-calculator";
+import { formatAge, isStale } from "../src/lib/utils";
 import type { UserWallet } from "../src/lib/types";
 
 // Fixed clock so offer expiry and promo windows don't make tests flaky.
 const NOW = new Date("2026-10-28T12:00:00Z");
+
+const PORTAL_TERMS_BEST_BUY = PORTAL_RATES.find((r) => r.rateId === "rate-rakuten-bestbuy")!.rawTermsText;
 
 const BASE_WALLET: UserWallet = {
   ...DEFAULT_WALLET,
@@ -178,5 +182,49 @@ describe("terms extraction", () => {
     const { exclusion_rules } = extractRulesLocally(terms);
     expect(exclusion_rules.some((r) => r.target_type === "BRAND")).toBe(true);
     expect(exclusion_rules.some((r) => r.target_type === "CATEGORY")).toBe(true);
+  });
+});
+
+describe("terms extraction details", () => {
+  it("does not emit duplicate rules", () => {
+    const terms = PORTAL_TERMS_BEST_BUY;
+    const { exclusion_rules } = extractRulesLocally(terms);
+    const keys = exclusion_rules.map((r) => `${r.target_type}|${r.target_value}|${r.override_rate}`);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("reads promo-code stackability from what the terms actually say", () => {
+    expect(extractRulesLocally("5% cash back. Promo codes are allowed.").stacks_with_promo_codes).toBe(true);
+    expect(extractRulesLocally("5% cash back. Coupon codes do not void cashback.").stacks_with_promo_codes).toBe(true);
+    expect(extractRulesLocally("5% cash back.").stacks_with_promo_codes).toBe(true);
+    expect(extractRulesLocally("5% cash back. Unlisted promo codes void cashback.").stacks_with_promo_codes).toBe(false);
+    expect(extractRulesLocally("5% cash back. Coupons not listed on Rakuten void cashback.").stacks_with_promo_codes).toBe(false);
+    expect(extractRulesLocally("5% cash back. Promo codes are not allowed.").stacks_with_promo_codes).toBe(false);
+  });
+});
+
+describe("quick wins", () => {
+  it("resolves a bare ASIN or retailer SKU", () => {
+    expect(resolveProduct("B09XS7JWHH")?.productId).toBe("prod-sony-xm5");
+    expect(resolveProduct("b09xs7jwhh")?.productId).toBe("prod-sony-xm5");
+    expect(resolveProduct("6482023")?.productId).toBe("prod-dyson-v15");
+  });
+
+  it("exposes the fallback rate and any new-member bonus on the portal result", () => {
+    const rakuten = search("Technivorm Moccamaster")["Bloomingdale's"].portal;
+    expect(rakuten?.portalName).toBe("Rakuten");
+    expect(rakuten?.fallbackRate).toBe(10);
+    expect(rakuten?.newUserBonus).toContain("$50");
+    const topcashback = search("Technivorm Moccamaster")["Crate & Barrel"].portal;
+    expect(topcashback?.newUserBonus).toBeUndefined();
+  });
+
+  it("formats price age and flags stale prices", () => {
+    const now = new Date("2026-10-28T12:00:00Z");
+    expect(formatAge("2026-10-28T11:30:00Z", now)).toBe("30 min ago");
+    expect(formatAge("2026-10-28T09:00:00Z", now)).toBe("3 hrs ago");
+    expect(formatAge("2026-10-26T12:00:00Z", now)).toBe("2 days ago");
+    expect(isStale("2026-10-28T09:00:00Z", now)).toBe(false);
+    expect(isStale("2026-10-25T12:00:00Z", now)).toBe(true);
   });
 });

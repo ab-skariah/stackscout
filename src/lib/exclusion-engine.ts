@@ -148,6 +148,8 @@ export function resolvePortalRateForProduct(
     portalName: portal.name,
     rewardCurrency: effectiveCurrency,
     headlineRate: rate.headlineRate,
+    fallbackRate: rate.baseFallbackRate,
+    newUserBonus: portal.newUserBonus,
     appliedRate,
     rateType: rate.rateType,
     stacksWithPromoCodes: rate.stacksWithPromoCodes,

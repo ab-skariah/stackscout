@@ -96,6 +96,39 @@ export function hashTerms(rawTerms: string): string {
   return createHash("sha256").update(rawTerms).digest("hex");
 }
 
+const PROMO_MENTION = /promo(?:tional)?\s+codes?|coupons?|discount\s+codes?|vouchers?/i;
+const VOIDS_REWARDS =
+  /\b(?:void\w*|invalidat\w*|forfeit\w*|disqualif\w*|not\s+(?:be\s+)?(?:eligible|earned?|tracked|valid|allowed|permitted|honou?red))\b/i;
+const NEGATED_VOID =
+  /\b(?:do(?:es)?\s+not|don't|doesn't|won't|will\s+not|never)\s+(?:void|invalidate)/i;
+
+/**
+ * Promo codes stack unless a sentence mentioning them also says they void or
+ * disqualify the cashback ("Coupons not listed on Rakuten void cashback").
+ */
+function promoCodesStack(rawTerms: string): boolean {
+  const sentences = rawTerms.split(/(?<=[.!?])\s+/);
+  return !sentences.some(
+    (sentence) =>
+      PROMO_MENTION.test(sentence) &&
+      VOIDS_REWARDS.test(sentence) &&
+      !NEGATED_VOID.test(sentence)
+  );
+}
+
+/** Several heuristics can hit the same rule; keep the most confident one. */
+function dedupeRules(rules: ExtractedExclusionRule[]): ExtractedExclusionRule[] {
+  const byKey = new Map<string, ExtractedExclusionRule>();
+  for (const rule of rules) {
+    const key = `${rule.target_type}|${rule.target_value.toLowerCase()}|${rule.override_rate}`;
+    const existing = byKey.get(key);
+    if (!existing || rule.confidence_score > existing.confidence_score) {
+      byKey.set(key, rule);
+    }
+  }
+  return [...byKey.values()];
+}
+
 /** Deterministic regex/heuristic extractor used when no LLM key is configured. */
 export function extractRulesLocally(rawTerms: string): ExtractionResult {
   const content_hash = hashTerms(rawTerms);
@@ -180,16 +213,17 @@ export function extractRulesLocally(rawTerms: string): ExtractionResult {
     });
   }
 
-  const stacks_with_promo_codes = !/promo codes?|coupons?|void/i.test(rawTerms);
+  const stacks_with_promo_codes = promoCodesStack(rawTerms);
+  const dedupedRules = dedupeRules(exclusion_rules);
 
-  const needs_human_review = exclusion_rules.some((r) => r.confidence_score < 0.9);
+  const needs_human_review = dedupedRules.some((r) => r.confidence_score < 0.9);
 
   return {
     headline_rate,
     base_fallback_rate,
     rate_type: "PERCENTAGE",
     stacks_with_promo_codes,
-    exclusion_rules,
+    exclusion_rules: dedupedRules,
     content_hash,
     needs_human_review,
   };

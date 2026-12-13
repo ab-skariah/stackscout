@@ -111,6 +111,11 @@ export function ExclusionInspector({
                       {(rule.targetType === "SKU_KEYWORD" ||
                         rule.targetType === "GIFT_CARD") &&
                         rule.targetValue}
+                      {rule.newCustomerOnly && (
+                        <span className="ml-2 text-xs text-muted-foreground">
+                          (new customers only)
+                        </span>
+                      )}
                       {applied && (
                         <span className="ml-2 text-xs font-semibold text-[var(--scout-teal)]">
                           ← APPLIED
@@ -126,8 +131,7 @@ export function ExclusionInspector({
               <li className="flex items-start justify-between gap-3 px-2 py-1.5 text-muted-foreground">
                 <span>All other purchases (fallback)</span>
                 <span className="font-mono text-xs">
-                  {/* fallback shown via appliedReason when no rule */}
-                  base
+                  {portal.fallbackRate.toFixed(1)}%
                 </span>
               </li>
             </ul>
