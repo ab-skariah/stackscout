@@ -60,21 +60,42 @@ function isMultiplierActive(
   return true;
 }
 
+function isOfferActive(expirationDate: string, today = new Date()): boolean {
+  return today.getTime() <= new Date(expirationDate + "T23:59:59").getTime();
+}
+
+function isCashCurrency(card: CreditCard, valuationMode: ValuationMode): boolean {
+  return (
+    card.rewardCurrency === "CASH" ||
+    card.rewardCurrency === "USD" ||
+    valuationMode === "CASH_ONLY"
+  );
+}
+
+/**
+ * Score one card at one merchant.
+ * `allowPaymentBonus` = false ignores Apple Pay / PayPal-only earn rates, which
+ * is required when a card-linked offer must track the transaction.
+ */
 function scoreCardSpend(
   card: CreditCard,
   merchant: Merchant,
   grossCheckout: number,
   wallet: UserWallet,
-  valuationMode: ValuationMode
+  valuationMode: ValuationMode,
+  now: Date,
+  allowPaymentBonus = true
 ): ResolvedCardSpend {
   const mcc = MCC_MAPPINGS.find((m) => m.merchantId === merchant.merchantId);
   const candidates = CARD_MULTIPLIERS.filter(
-    (m) => m.cardId === card.cardId && isMultiplierActive(m.validStartDate, m.validEndDate)
+    (m) => m.cardId === card.cardId && isMultiplierActive(m.validStartDate, m.validEndDate, now)
   );
 
   let earnRate = card.baseEarnRate;
   let earnSource = `Base ${card.baseEarnRate}x ${card.rewardCurrency.replace(/_/g, " ")}`;
   let paymentCaution: string | undefined;
+  let paymentReq: ResolvedCardSpend["paymentReq"] = "ANY";
+  let spendCap: number | null = null;
 
   const merchantOverride = candidates.find(
     (m) => m.merchantOverrideId === merchant.merchantId
@@ -82,13 +103,14 @@ function scoreCardSpend(
   if (merchantOverride) {
     earnRate = merchantOverride.earnRate;
     earnSource = `${earnRate}% at ${merchant.name}`;
+    spendCap = merchantOverride.spendCapAmount;
   } else {
-    const applePayMult = candidates.find(
-      (m) => m.paymentMethodReq === "APPLE_PAY" && merchant.acceptsApplePay
-    );
-    const paypalMult = candidates.find(
-      (m) => m.paymentMethodReq === "PAYPAL" && merchant.acceptsPaypal
-    );
+    const applePayMult = allowPaymentBonus
+      ? candidates.find((m) => m.paymentMethodReq === "APPLE_PAY" && merchant.acceptsApplePay)
+      : undefined;
+    const paypalMult = allowPaymentBonus
+      ? candidates.find((m) => m.paymentMethodReq === "PAYPAL" && merchant.acceptsPaypal)
+      : undefined;
     const mccMult = candidates.find(
       (m) =>
         m.paymentMethodReq === "ANY" &&
@@ -110,35 +132,38 @@ function scoreCardSpend(
     if (ranked[0] && ranked[0].m.earnRate > earnRate) {
       earnRate = ranked[0].m.earnRate;
       earnSource = ranked[0].label;
-      if (ranked[0].m.paymentMethodReq === "APPLE_PAY") {
+      spendCap = ranked[0].m.spendCapAmount;
+      paymentReq = ranked[0].m.paymentMethodReq;
+      if (paymentReq === "APPLE_PAY") {
         paymentCaution =
           "Requires Apple Pay. May interfere with some Amex Offer merchant ID tracking.";
       }
-      if (ranked[0].m.paymentMethodReq === "PAYPAL") {
+      if (paymentReq === "PAYPAL") {
         paymentCaution = "Requires PayPal checkout for this bonus category.";
       }
     }
   }
 
-  const cpp =
-    card.rewardCurrency === "CASH" ||
-    card.rewardCurrency === "USD" ||
-    valuationMode === "CASH_ONLY"
-      ? 1.0
-      : (wallet.cppByCurrency[card.rewardCurrency] ?? 1.0);
+  // Bonus earn rates stop at the spend cap; the remainder earns the base rate.
+  const boostedSpend =
+    spendCap != null ? Math.min(grossCheckout, spendCap) : grossCheckout;
+  const baseSpend = grossCheckout - boostedSpend;
+  if (spendCap != null && baseSpend > 0) {
+    earnSource += ` (first $${spendCap.toLocaleString("en-US")}, then ${card.baseEarnRate}x)`;
+  }
+
+  const cash = isCashCurrency(card, valuationMode);
+  const cpp = cash ? 1.0 : (wallet.cppByCurrency[card.rewardCurrency] ?? 1.0);
 
   let pointsEarned = 0;
   let rebateValue = 0;
 
-  if (
-    card.rewardCurrency === "CASH" ||
-    card.rewardCurrency === "USD" ||
-    valuationMode === "CASH_ONLY"
-  ) {
-    rebateValue = grossCheckout * (earnRate / 100);
+  if (cash) {
+    rebateValue =
+      boostedSpend * (earnRate / 100) + baseSpend * (card.baseEarnRate / 100);
     pointsEarned = rebateValue;
   } else {
-    pointsEarned = grossCheckout * earnRate;
+    pointsEarned = boostedSpend * earnRate + baseSpend * card.baseEarnRate;
     rebateValue = pointsEarned * (cpp / 100);
   }
 
@@ -156,36 +181,58 @@ function scoreCardSpend(
     hasPurchaseProtection: card.hasPurchaseProtection,
     hasReturnProtection: card.hasReturnProtection,
     paymentCaution,
+    paymentReq,
   };
 }
 
-/** Jointly pick the card + CLO combo with the highest combined rebate. */
+/**
+ * Jointly pick the card + CLO combo with the highest combined rebate.
+ * A bonus that needs Apple Pay / PayPal can't be combined with a card-linked
+ * offer (the offer needs the card entered directly), so both are evaluated.
+ */
 function resolveCardAndClo(
   merchant: Merchant,
   grossCheckout: number,
   wallet: UserWallet,
-  valuationMode: ValuationMode
+  valuationMode: ValuationMode,
+  now: Date
 ): { cardSpend: ResolvedCardSpend | null; clo: ResolvedClo | null } {
   const owned = CREDIT_CARDS.filter((c) => wallet.ownedCardIds.includes(c.cardId));
-  if (owned.length === 0) {
-    return { cardSpend: null, clo: resolveClo(merchant.merchantId, grossCheckout, wallet, null) };
-  }
+  // Card-linked offers are attached to a card, so none apply without one.
+  if (owned.length === 0) return { cardSpend: null, clo: null };
 
   let bestCard: ResolvedCardSpend | null = null;
   let bestClo: ResolvedClo | null = null;
   let bestTotal = -1;
 
   for (const card of owned) {
-    const scored = scoreCardSpend(card, merchant, grossCheckout, wallet, valuationMode);
-    const clo = resolveClo(merchant.merchantId, grossCheckout, wallet, scored);
-    const total = scored.rebateValue + (clo?.rebateValue ?? 0);
-    const warrantyBoost =
-      wallet.highlightWarrantyCards && scored.hasExtendedWarranty ? 0.001 : 0;
+    const withBonus = scoreCardSpend(card, merchant, grossCheckout, wallet, valuationMode, now, true);
+    const options: { scored: ResolvedCardSpend; clo: ResolvedClo | null }[] = [];
 
-    if (total + warrantyBoost > bestTotal) {
-      bestTotal = total + warrantyBoost;
-      bestCard = scored;
-      bestClo = clo;
+    if (withBonus.paymentReq === "ANY") {
+      options.push({
+        scored: withBonus,
+        clo: resolveClo(merchant.merchantId, grossCheckout, wallet, withBonus, valuationMode, now),
+      });
+    } else {
+      // Payment-method bonus: no CLO. Alternative: pay directly and keep the CLO.
+      options.push({ scored: withBonus, clo: null });
+      const direct = scoreCardSpend(card, merchant, grossCheckout, wallet, valuationMode, now, false);
+      options.push({
+        scored: direct,
+        clo: resolveClo(merchant.merchantId, grossCheckout, wallet, direct, valuationMode, now),
+      });
+    }
+
+    for (const { scored, clo } of options) {
+      const total = scored.rebateValue + (clo?.rebateValue ?? 0);
+      const warrantyBoost =
+        wallet.highlightWarrantyCards && scored.hasExtendedWarranty ? 0.001 : 0;
+      if (total + warrantyBoost > bestTotal) {
+        bestTotal = total + warrantyBoost;
+        bestCard = scored;
+        bestClo = clo;
+      }
     }
   }
 
@@ -196,20 +243,19 @@ function resolveClo(
   merchantId: string,
   grossCheckout: number,
   wallet: UserWallet,
-  card: ResolvedCardSpend | null
+  card: ResolvedCardSpend,
+  valuationMode: ValuationMode,
+  now: Date
 ): ResolvedClo | null {
-  if (!wallet.includeTargetedOffers && !CARD_LINKED_OFFERS.some((o) => !o.isTargeted)) {
-    return null;
-  }
-
   const offers = CARD_LINKED_OFFERS.filter((o) => {
     if (o.merchantId !== merchantId) return false;
+    if (!isOfferActive(o.expirationDate, now)) return false;
     if (o.isTargeted && !wallet.includeTargetedOffers) return false;
     if (o.isTargeted && !wallet.assumedTargetedCloIds.includes(o.cloId)) return false;
-    // Prefer issuer alignment when possible
-    if (card && o.issuer.startsWith("AMEX") && card.issuer !== "Amex") return false;
-    if (card && o.issuer.startsWith("CHASE") && card.issuer !== "Chase") return false;
-    if (card && o.issuer.startsWith("BANKAMERI") && card.issuer !== "BofA") return false;
+    // The offer must belong to the issuer of the card being used
+    if (o.issuer.startsWith("AMEX") && card.issuer !== "Amex") return false;
+    if (o.issuer.startsWith("CHASE") && card.issuer !== "Chase") return false;
+    if (o.issuer.startsWith("BANKAMERI") && card.issuer !== "BofA") return false;
     return true;
   });
 
@@ -220,7 +266,7 @@ function resolveClo(
     let rebateValue = 0;
     let reason = qualifies
       ? "Meets minimum spend"
-      : `Needs $${offer.minSpend.toFixed(2)} pre-rebate gross (have $${grossCheckout.toFixed(2)})`;
+      : `Needs $${offer.minSpend.toFixed(2)} checkout total (have $${grossCheckout.toFixed(2)})`;
 
     if (qualifies) {
       if (offer.offerType === "STATEMENT_CREDIT") {
@@ -233,7 +279,8 @@ function resolveClo(
       } else if (offer.offerType === "BONUS_POINTS") {
         // rebateValue field = bonus points per dollar; value at user's Amex cpp
         const pts = grossCheckout * offer.rebateValue;
-        const cpp = wallet.cppByCurrency.AMEX_MR ?? 1.6;
+        const cpp =
+          valuationMode === "CASH_ONLY" ? 1.0 : (wallet.cppByCurrency.AMEX_MR ?? 1.6);
         rebateValue = pts * (cpp / 100);
         reason = `+${offer.rebateValue} pts/$ → ${Math.round(pts)} pts`;
       }
@@ -304,7 +351,8 @@ export function calculateStackForListing(
   listing: MerchantListing,
   merchant: Merchant,
   wallet: UserWallet,
-  valuationMode: ValuationMode
+  valuationMode: ValuationMode,
+  now: Date = new Date()
 ): StackBreakdown {
   const taxRate = getTaxRate(wallet.zipCode);
   const stickerPrice = listing.basePrice;
@@ -317,7 +365,8 @@ export function calculateStackForListing(
     merchant,
     grossCheckout,
     wallet,
-    valuationMode
+    valuationMode,
+    now
   );
   const loyalty = computeLoyalty(merchant.merchantId, stickerPrice);
 
@@ -373,35 +422,49 @@ export function resolveProduct(query: string): CanonicalProduct | null {
   );
   if (upcHit) return upcHit;
 
-  // URL domain + sku hints
-  if (q.includes("http") || q.includes(".com")) {
+  // Retailer URL: match the host AND the specific product (SKU or path),
+  // never the host alone.
+  if (/^https?:\/\//.test(q) || /^(www\.)?[a-z0-9-]+\.[a-z]{2,}\//.test(q)) {
     try {
-      const url = q.startsWith("http") ? new URL(q) : new URL(`https://${q}`);
-      const listing = LISTINGS.find(
-        (l) =>
-          l.productUrl.includes(url.hostname.replace(/^www\./, "")) ||
-          l.productUrl.toLowerCase().includes(q)
-      );
-      if (listing) {
-        return PRODUCTS.find((p) => p.productId === listing.productId) ?? null;
-      }
+      const url = new URL(q.startsWith("http") ? q : `https://${q}`);
+      const host = url.hostname.replace(/^www\./, "");
+      const path = url.pathname.toLowerCase().replace(/\/+$/, "");
+      const listing = LISTINGS.find((l) => {
+        const listed = new URL(l.productUrl);
+        if (listed.hostname.replace(/^www\./, "") !== host) return false;
+        const listedPath = listed.pathname.toLowerCase().replace(/\/+$/, "");
+        return (
+          listedPath === path ||
+          path.includes(l.merchantSku.toLowerCase()) ||
+          url.href.toLowerCase().includes(l.merchantSku.toLowerCase())
+        );
+      });
+      return listing
+        ? (PRODUCTS.find((p) => p.productId === listing.productId) ?? null)
+        : null;
     } catch {
-      // fall through to keyword
+      return null;
     }
   }
 
-  // Keyword / brand / title
+  // Keyword / brand / title. Most query words must match, otherwise report
+  // "no match" instead of returning an unrelated product.
+  const tokens = q.split(" ").filter((t) => t.length >= 2);
+  if (tokens.length === 0) return null;
   const scored = PRODUCTS.map((p) => {
     const hay = `${p.title} ${p.brandName} ${p.mpn}`.toLowerCase();
     let score = 0;
-    for (const token of q.split(" ")) {
-      if (token.length < 2) continue;
-      if (hay.includes(token)) score += token.length;
+    let matched = 0;
+    for (const token of tokens) {
+      if (hay.includes(token)) {
+        score += token.length;
+        matched += 1;
+      }
     }
     if (hay.includes(q)) score += 50;
-    return { p, score };
+    return { p, score, ratio: matched / tokens.length };
   })
-    .filter((x) => x.score > 0)
+    .filter((x) => x.score > 0 && x.ratio >= 0.6)
     .sort((a, b) => b.score - a.score);
 
   return scored[0]?.p ?? null;
@@ -411,7 +474,8 @@ export function searchAndStack(
   query: string,
   wallet: UserWallet,
   valuationMode: ValuationMode,
-  sortMode: SortMode
+  sortMode: SortMode,
+  now: Date = new Date()
 ): SearchResult | null {
   const product = resolveProduct(query);
   if (!product) return null;
@@ -421,7 +485,7 @@ export function searchAndStack(
     .map((listing) => {
       const merchant = MERCHANTS.find((m) => m.merchantId === listing.merchantId);
       if (!merchant) return null;
-      return calculateStackForListing(product, listing, merchant, wallet, valuationMode);
+      return calculateStackForListing(product, listing, merchant, wallet, valuationMode, now);
     })
     .filter((s): s is StackBreakdown => s !== null);
 
@@ -495,9 +559,10 @@ export function buildCheckoutRecipe(stack: StackBreakdown): CheckoutStep[] {
     const cloNote = stack.clo?.qualifies
       ? " Enter the card number directly — do not use Apple Pay or PayPal if an Amex/Chase offer is attached."
       : "";
-    const minSpend = stack.clo?.qualifies
-      ? ` Ensure pre-tax total is at least $${stack.clo.clo.minSpend.toFixed(2)}.`
-      : "";
+    const minSpend =
+      stack.clo?.qualifies && stack.clo.clo.minSpend > 0
+        ? ` Ensure your checkout total (including tax and shipping) is at least $${stack.clo.clo.minSpend.toFixed(2)}.`
+        : "";
     steps.push({
       id: "pay-card",
       title: `Pay with Your ${stack.cardSpend.cardName}`,

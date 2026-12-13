@@ -23,6 +23,8 @@ import {
 import { StackResultCard } from "@/components/stack-result-card";
 import { WalletSheet } from "@/components/wallet-sheet";
 
+const WALLET_STORAGE_KEY = "stackscout.wallet.v1";
+
 export function SearchDashboard() {
   const [query, setQuery] = useState("");
   const [wallet, setWallet] = useState<UserWallet>(DEFAULT_WALLET);
@@ -33,6 +35,7 @@ export function SearchDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
+  const [walletLoaded, setWalletLoaded] = useState(false);
   const [pending, startTransition] = useTransition();
   const walletRef = useRef(wallet);
   const valuationRef = useRef(valuationMode);
@@ -40,6 +43,8 @@ export function SearchDashboard() {
   const queryRef = useRef(query);
   const hasSearchedRef = useRef(hasSearched);
   const bootstrappedRef = useRef(false);
+  const requestIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   walletRef.current = wallet;
   valuationRef.current = valuationMode;
@@ -59,9 +64,16 @@ export function SearchDashboard() {
     setHint(null);
     setHasSearched(true);
 
+    // Only the newest request may update the UI; abort any older one in flight.
+    const requestId = ++requestIdRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
       const res = await fetch("/api/search", {
         method: "POST",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           query: q,
@@ -71,6 +83,7 @@ export function SearchDashboard() {
         }),
       });
       const data = await res.json();
+      if (requestId !== requestIdRef.current) return;
       if (!res.ok) {
         setResult(null);
         setError(data.error ?? "Search failed");
@@ -78,15 +91,18 @@ export function SearchDashboard() {
         return;
       }
       setResult(data);
-    } catch {
+    } catch (err) {
+      if (controller.signal.aborted || requestId !== requestIdRef.current) return;
+      console.error(err);
       setResult(null);
       setError("Could not reach the StackScout API");
     }
   }
 
+  // Passing an async function keeps `pending` true until the request settles.
   function search(nextQuery = query) {
-    startTransition(() => {
-      void runSearch(nextQuery);
+    startTransition(async () => {
+      await runSearch(nextQuery);
     });
   }
 
@@ -97,19 +113,50 @@ export function SearchDashboard() {
     const q = params.get("q");
     if (q) {
       setQuery(q);
-      startTransition(() => {
-        void runSearch(q);
+      startTransition(async () => {
+        await runSearch(q);
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Recalculate when wallet / valuation / sort change after a successful search
+  // Restore the saved wallet after mount (avoids a hydration mismatch).
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(WALLET_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<UserWallet>;
+        setWallet({
+          ...DEFAULT_WALLET,
+          ...parsed,
+          cppByCurrency: { ...DEFAULT_WALLET.cppByCurrency, ...parsed.cppByCurrency },
+        });
+      }
+    } catch {
+      // ignore corrupt or unavailable storage
+    }
+    setWalletLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!walletLoaded) return;
+    try {
+      window.localStorage.setItem(WALLET_STORAGE_KEY, JSON.stringify(wallet));
+    } catch {
+      // storage may be full or blocked
+    }
+  }, [wallet, walletLoaded]);
+
+  // Recalculate when wallet / valuation / sort change after a successful
+  // search. Debounced so typing a ZIP code doesn't fire a request per keystroke.
   useEffect(() => {
     if (!hasSearchedRef.current || !queryRef.current.trim()) return;
-    startTransition(() => {
-      void runSearch(queryRef.current, wallet, valuationMode, sortMode);
-    });
+    const timer = window.setTimeout(() => {
+      startTransition(async () => {
+        await runSearch(queryRef.current, wallet, valuationMode, sortMode);
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wallet, valuationMode, sortMode]);
 
@@ -211,8 +258,8 @@ export function SearchDashboard() {
                 type="button"
                 onClick={() => {
                   setQuery(sample);
-                  startTransition(() => {
-                    void runSearch(sample);
+                  startTransition(async () => {
+                    await runSearch(sample);
                   });
                 }}
                 className="rounded-full border border-[var(--scout-border)] bg-white/60 px-3 py-1 text-xs text-[var(--scout-ink)]/80 transition hover:border-[var(--scout-teal)] hover:text-[var(--scout-teal)]"

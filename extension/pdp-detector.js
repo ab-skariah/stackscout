@@ -39,7 +39,8 @@ function parseOpenGraph() {
   const title =
     document.querySelector('meta[property="og:title"]')?.getAttribute("content") ||
     document.title;
-  if (!price && !title) return null;
+  // A title alone is on nearly every page; require a product price.
+  if (!price) return null;
   return { gtin: null, sku: null, mpn: null, brand: null, title, price, source: "open-graph" };
 }
 
@@ -53,36 +54,47 @@ function injectHud(product) {
   host.style.right = "16px";
   host.style.zIndex = "2147483647";
   const shadow = host.attachShadow({ mode: "open" });
-  shadow.innerHTML = `
-    <style>
-      .hud {
-        font-family: ui-sans-serif, system-ui, sans-serif;
-        background: #102820;
-        color: #f2f8f5;
-        padding: 12px 14px;
-        border-radius: 12px;
-        box-shadow: 0 12px 40px rgba(0,0,0,.25);
-        max-width: 280px;
-      }
-      button {
-        margin-top: 8px;
-        width: 100%;
-        border: 0;
-        border-radius: 8px;
-        padding: 8px 10px;
-        background: #1f8f74;
-        color: white;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      .meta { opacity: .75; font-size: 11px; margin-top: 4px; }
-    </style>
-    <div class="hud">
-      <div><strong>StackScout</strong> detected a product</div>
-      <div class="meta">${product.title || "Unknown title"} · ${product.source}</div>
-      <button id="scout">Compare net effective prices</button>
-    </div>
+
+  const style = document.createElement("style");
+  style.textContent = `
+    .hud {
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      background: #102820;
+      color: #f2f8f5;
+      padding: 12px 14px;
+      border-radius: 12px;
+      box-shadow: 0 12px 40px rgba(0,0,0,.25);
+      max-width: 280px;
+    }
+    button {
+      margin-top: 8px;
+      width: 100%;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: #1f8f74;
+      color: white;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .meta { opacity: .75; font-size: 11px; margin-top: 4px; }
   `;
+
+  // Page-controlled strings (title, source) are only ever set via textContent.
+  const hud = document.createElement("div");
+  hud.className = "hud";
+  const heading = document.createElement("div");
+  const strong = document.createElement("strong");
+  strong.textContent = "StackScout";
+  heading.append(strong, " detected a product");
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = `${product.title || "Unknown title"} · ${product.source}`;
+  const button = document.createElement("button");
+  button.id = "scout";
+  button.textContent = "Compare net effective prices";
+  hud.append(heading, meta, button);
+  shadow.append(style, hud);
   shadow.getElementById("scout")?.addEventListener("click", () => {
     const q = product.gtin || product.sku || product.title || "";
     window.open(
@@ -94,11 +106,17 @@ function injectHud(product) {
   document.documentElement.appendChild(host);
 }
 
+let lastLookupKey = null;
+
 function detect() {
   const product = parseJsonLd() || parseOpenGraph();
   if (!product) return;
   chrome.storage.session?.set?.({ current_pdp: { ...product, url: location.href } });
   injectHud(product);
+  // The DOM mutates constantly; only look the product up once per distinct page/product.
+  const key = [location.href, product.gtin, product.sku, product.title].join("|");
+  if (key === lastLookupKey) return;
+  lastLookupKey = key;
   chrome.runtime.sendMessage({ type: "RESOLVE_SKU", payload: product });
 }
 
