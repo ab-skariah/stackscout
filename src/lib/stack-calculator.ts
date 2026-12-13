@@ -422,6 +422,10 @@ export function resolveProduct(query: string): CanonicalProduct | null {
   );
   if (upcHit) return upcHit;
 
+  // Retailer SKU / ASIN (e.g. "B09XS7JWHH", Best Buy "6505727")
+  const skuHit = LISTINGS.find((l) => l.merchantSku.toLowerCase() === q);
+  if (skuHit) return PRODUCTS.find((p) => p.productId === skuHit.productId) ?? null;
+
   // Retailer URL: match the host AND the specific product (SKU or path),
   // never the host alone.
   if (/^https?:\/\//.test(q) || /^(www\.)?[a-z0-9-]+\.[a-z]{2,}\//.test(q)) {
