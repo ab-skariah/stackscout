@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ProductPicker } from "@/components/product-picker";
 import { StackResultCard } from "@/components/stack-result-card";
 import { WalletSheet } from "@/components/wallet-sheet";
 
@@ -44,6 +45,8 @@ export function SearchDashboard() {
   const hasSearchedRef = useRef(hasSearched);
   const bootstrappedRef = useRef(false);
   const requestIdRef = useRef(0);
+  // A product the user picked from the candidate/variant chips; cleared on a new query.
+  const productIdRef = useRef<string | undefined>(undefined);
   const abortRef = useRef<AbortController | null>(null);
 
   walletRef.current = wallet;
@@ -56,7 +59,8 @@ export function SearchDashboard() {
     nextQuery: string,
     nextWallet = walletRef.current,
     nextValuation = valuationRef.current,
-    nextSort = sortRef.current
+    nextSort = sortRef.current,
+    nextProductId = productIdRef.current
   ) {
     const q = nextQuery.trim();
     if (!q) return;
@@ -80,6 +84,7 @@ export function SearchDashboard() {
           wallet: nextWallet,
           valuationMode: nextValuation,
           sortMode: nextSort,
+          productId: nextProductId,
         }),
       });
       const data = await res.json();
@@ -101,6 +106,7 @@ export function SearchDashboard() {
 
   // Passing an async function keeps `pending` true until the request settles.
   function search(nextQuery = query) {
+    productIdRef.current = undefined;
     startTransition(async () => {
       await runSearch(nextQuery);
     });
@@ -113,6 +119,7 @@ export function SearchDashboard() {
     const q = params.get("q");
     if (q) {
       setQuery(q);
+      productIdRef.current = undefined;
       startTransition(async () => {
         await runSearch(q);
       });
@@ -159,6 +166,13 @@ export function SearchDashboard() {
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wallet, valuationMode, sortMode]);
+
+  function pickProduct(productId: string) {
+    productIdRef.current = productId;
+    startTransition(async () => {
+      await runSearch(queryRef.current, undefined, undefined, undefined, productId);
+    });
+  }
 
   function onToggleClo(cloId: string, enabled: boolean) {
     const assumed = enabled
@@ -234,7 +248,10 @@ export function SearchDashboard() {
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  productIdRef.current = undefined;
+                }}
                 placeholder='Search "Tudor Ranger 39mm" or UPC / URL…'
                 className="h-12 border-0 bg-transparent pl-10 text-base shadow-none focus-visible:ring-0"
                 aria-label="Product search"
@@ -258,6 +275,7 @@ export function SearchDashboard() {
                 type="button"
                 onClick={() => {
                   setQuery(sample);
+                  productIdRef.current = undefined;
                   startTransition(async () => {
                     await runSearch(sample);
                   });
@@ -285,6 +303,7 @@ export function SearchDashboard() {
                     UPC: {result.product.upcGtin} · Category:{" "}
                     {result.categoryPath.map((c) => c.displayName).join(" > ")}
                   </p>
+                  <ProductPicker result={result} onPick={pickProduct} />
                 </div>
               )}
 

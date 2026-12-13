@@ -23,7 +23,12 @@ export async function POST(req: NextRequest) {
     const valuationMode = (body.valuationMode ?? "POINTS_MILES") as ValuationMode;
     const sortMode = (body.sortMode ?? "NET_EFFECTIVE") as SortMode;
 
-    const result = searchAndStack(query, wallet, valuationMode, sortMode);
+    const productId =
+      typeof body.productId === "string" && body.productId ? body.productId : undefined;
+
+    const result = searchAndStack(query, wallet, valuationMode, sortMode, new Date(), {
+      productId,
+    });
     if (!result) {
       return NextResponse.json(
         {
