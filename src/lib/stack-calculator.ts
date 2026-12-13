@@ -1,4 +1,5 @@
 import { findBestPortalForListing } from "./exclusion-engine";
+import { searchProducts, summarizeMatches, variantOptions } from "./product-matching";
 import {
   CARD_LINKED_OFFERS,
   CARD_MULTIPLIERS,
@@ -443,73 +444,14 @@ export function calculateStackForListing(
   };
 }
 
-function normalizeQuery(q: string): string {
-  return q.trim().toLowerCase().replace(/\s+/g, " ");
+/** Best single match for a query (or null). See `searchProducts` for the ranked list. */
+export function resolveProduct(query: string): CanonicalProduct | null {
+  return searchProducts(query)[0]?.product ?? null;
 }
 
-export function resolveProduct(query: string): CanonicalProduct | null {
-  const q = normalizeQuery(query);
-  if (!q) return null;
-
-  // UPC / GTIN / ASIN-like
-  const upcHit = PRODUCTS.find(
-    (p) =>
-      p.upcGtin === q.replace(/\D/g, "") ||
-      p.upcGtin === q ||
-      p.mpn.toLowerCase() === q
-  );
-  if (upcHit) return upcHit;
-
-  // Retailer SKU / ASIN (e.g. "B09XS7JWHH", Best Buy "6505727")
-  const skuHit = LISTINGS.find((l) => l.merchantSku.toLowerCase() === q);
-  if (skuHit) return PRODUCTS.find((p) => p.productId === skuHit.productId) ?? null;
-
-  // Retailer URL: match the host AND the specific product (SKU or path),
-  // never the host alone.
-  if (/^https?:\/\//.test(q) || /^(www\.)?[a-z0-9-]+\.[a-z]{2,}\//.test(q)) {
-    try {
-      const url = new URL(q.startsWith("http") ? q : `https://${q}`);
-      const host = url.hostname.replace(/^www\./, "");
-      const path = url.pathname.toLowerCase().replace(/\/+$/, "");
-      const listing = LISTINGS.find((l) => {
-        const listed = new URL(l.productUrl);
-        if (listed.hostname.replace(/^www\./, "") !== host) return false;
-        const listedPath = listed.pathname.toLowerCase().replace(/\/+$/, "");
-        return (
-          listedPath === path ||
-          path.includes(l.merchantSku.toLowerCase()) ||
-          url.href.toLowerCase().includes(l.merchantSku.toLowerCase())
-        );
-      });
-      return listing
-        ? (PRODUCTS.find((p) => p.productId === listing.productId) ?? null)
-        : null;
-    } catch {
-      return null;
-    }
-  }
-
-  // Keyword / brand / title. Most query words must match, otherwise report
-  // "no match" instead of returning an unrelated product.
-  const tokens = q.split(" ").filter((t) => t.length >= 2);
-  if (tokens.length === 0) return null;
-  const scored = PRODUCTS.map((p) => {
-    const hay = `${p.title} ${p.brandName} ${p.mpn}`.toLowerCase();
-    let score = 0;
-    let matched = 0;
-    for (const token of tokens) {
-      if (hay.includes(token)) {
-        score += token.length;
-        matched += 1;
-      }
-    }
-    if (hay.includes(q)) score += 50;
-    return { p, score, ratio: matched / tokens.length };
-  })
-    .filter((x) => x.score > 0 && x.ratio >= 0.6)
-    .sort((a, b) => b.score - a.score);
-
-  return scored[0]?.p ?? null;
+export interface SearchOptions {
+  /** Pin a specific product, e.g. after the user picks a candidate or variant. */
+  productId?: string;
 }
 
 export function searchAndStack(
@@ -517,10 +459,16 @@ export function searchAndStack(
   wallet: UserWallet,
   valuationMode: ValuationMode,
   sortMode: SortMode,
-  now: Date = new Date()
+  now: Date = new Date(),
+  options: SearchOptions = {}
 ): SearchResult | null {
-  const product = resolveProduct(query);
+  const matches = searchProducts(query);
+  const chosen = options.productId
+    ? PRODUCTS.find((p) => p.productId === options.productId)
+    : undefined;
+  const product = chosen ?? matches[0]?.product;
   if (!product) return null;
+  const { candidates, ambiguous } = summarizeMatches(matches, product, chosen !== undefined);
 
   const listings = LISTINGS.filter((l) => l.productId === product.productId);
   const stacks = listings
@@ -556,6 +504,12 @@ export function searchAndStack(
     categoryPath: categoryPath(product.categoryId),
     stacks,
     query,
+    matchConfidence: chosen
+      ? "SELECTED"
+      : (matches.find((m) => m.product.productId === product.productId)?.confidence ?? "STRONG"),
+    candidates,
+    ambiguous,
+    variants: variantOptions(product),
   };
 }
 

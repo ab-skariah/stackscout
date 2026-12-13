@@ -29,6 +29,8 @@ export interface CanonicalProduct {
   categoryId: string;
   attributes: Record<string, string>;
   imageHint?: string;
+  /** Products that are versions of one another (colour, size...) share a group id. */
+  variantGroup?: string;
 }
 
 export interface Merchant {
@@ -205,11 +207,46 @@ export interface StackBreakdown {
   rank: number;
 }
 
+export type MatchConfidence = "EXACT" | "STRONG" | "PARTIAL";
+
+export interface ProductMatch {
+  product: CanonicalProduct;
+  score: number;
+  /** EXACT: UPC/MPN/SKU/URL. STRONG: every query word matched. PARTIAL: most did. */
+  confidence: MatchConfidence;
+  matchedOn: string[];
+}
+
+/** A different product the query might have meant. */
+export interface ProductCandidate {
+  productId: string;
+  title: string;
+  brandName: string;
+  upcGtin: string;
+  categoryPath: string;
+  confidence: MatchConfidence;
+}
+
+/** Another version (colour, size...) of the matched product. */
+export interface ProductVariantOption {
+  productId: string;
+  label: string;
+  isCurrent: boolean;
+}
+
 export interface SearchResult {
   product: CanonicalProduct;
   categoryPath: ProductCategory[];
   stacks: StackBreakdown[];
   query: string;
+  /** How the product was found. */
+  matchConfidence: MatchConfidence | "SELECTED";
+  /** Other products the query could have meant (variants excluded). */
+  candidates: ProductCandidate[];
+  /** True when the query fits several products and none was explicitly chosen. */
+  ambiguous: boolean;
+  /** Other versions of this product; empty when it has none. */
+  variants: ProductVariantOption[];
 }
 
 export interface CheckoutStep {
