@@ -2,7 +2,7 @@
 
 import { ShieldCheck } from "lucide-react";
 import { needsProtectionBadge } from "@/lib/stack-calculator";
-import { formatPoints, formatUSD } from "@/lib/utils";
+import { formatAge, formatPoints, formatUSD, isStale } from "@/lib/utils";
 import type { StackBreakdown } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -74,6 +74,14 @@ export function StackResultCard({
           <p className="text-xs text-muted-foreground">
             Gross checkout charge: {formatUSD(stack.grossCheckout)}
           </p>
+          <p
+            className={`text-xs ${
+              isStale(stack.listing.lastScrapedAt) ? "text-amber-700" : "text-muted-foreground"
+            }`}
+          >
+            Price checked {formatAge(stack.listing.lastScrapedAt)}
+            {isStale(stack.listing.lastScrapedAt) && " — verify at the merchant before buying"}
+          </p>
         </div>
 
         <div className="text-left sm:text-right">
@@ -113,6 +121,11 @@ export function StackResultCard({
                   </span>
                 )}
                 <ExclusionInspector stack={stack} portal={stack.portal} />
+                {stack.portal.newUserBonus && (
+                  <span className="basis-full text-xs text-muted-foreground">
+                    New {stack.portal.portalName} members: {stack.portal.newUserBonus}
+                  </span>
+                )}
               </div>
             ) : null
           }

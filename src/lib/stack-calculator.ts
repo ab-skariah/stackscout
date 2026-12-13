@@ -18,6 +18,7 @@ import type {
   CreditCard,
   Merchant,
   MerchantListing,
+  MinSpendBasis,
   ProductCategory,
   ResolvedCardSpend,
   ResolvedClo,
@@ -58,6 +59,36 @@ function isMultiplierActive(
   if (start && t < new Date(start).getTime()) return false;
   if (end && t > new Date(end + "T23:59:59").getTime()) return false;
   return true;
+}
+
+/** The pieces of a checkout charge that different offers count differently. */
+export interface CheckoutAmounts {
+  merchandise: number;
+  shipping: number;
+  tax: number;
+  gross: number;
+}
+
+const BASIS_LABEL: Record<MinSpendBasis, string> = {
+  MERCHANDISE: "item price before tax and shipping",
+  MERCHANDISE_PLUS_TAX: "item price plus sales tax",
+  GROSS: "total including tax and shipping",
+};
+
+export function minSpendBasisLabel(offer: CardLinkedOffer): string {
+  return BASIS_LABEL[offer.minSpendBasis ?? "MERCHANDISE"];
+}
+
+/** Amount an offer's minimum spend (and percent/points rebate) is measured against. */
+export function qualifyingAmount(offer: CardLinkedOffer, amounts: CheckoutAmounts): number {
+  switch (offer.minSpendBasis ?? "MERCHANDISE") {
+    case "GROSS":
+      return amounts.gross;
+    case "MERCHANDISE_PLUS_TAX":
+      return amounts.merchandise + amounts.tax;
+    default:
+      return amounts.merchandise;
+  }
 }
 
 function isOfferActive(expirationDate: string, today = new Date()): boolean {
@@ -192,11 +223,12 @@ function scoreCardSpend(
  */
 function resolveCardAndClo(
   merchant: Merchant,
-  grossCheckout: number,
+  amounts: CheckoutAmounts,
   wallet: UserWallet,
   valuationMode: ValuationMode,
   now: Date
 ): { cardSpend: ResolvedCardSpend | null; clo: ResolvedClo | null } {
+  const grossCheckout = amounts.gross;
   const owned = CREDIT_CARDS.filter((c) => wallet.ownedCardIds.includes(c.cardId));
   // Card-linked offers are attached to a card, so none apply without one.
   if (owned.length === 0) return { cardSpend: null, clo: null };
@@ -212,7 +244,7 @@ function resolveCardAndClo(
     if (withBonus.paymentReq === "ANY") {
       options.push({
         scored: withBonus,
-        clo: resolveClo(merchant.merchantId, grossCheckout, wallet, withBonus, valuationMode, now),
+        clo: resolveClo(merchant.merchantId, amounts, wallet, withBonus, valuationMode, now),
       });
     } else {
       // Payment-method bonus: no CLO. Alternative: pay directly and keep the CLO.
@@ -220,7 +252,7 @@ function resolveCardAndClo(
       const direct = scoreCardSpend(card, merchant, grossCheckout, wallet, valuationMode, now, false);
       options.push({
         scored: direct,
-        clo: resolveClo(merchant.merchantId, grossCheckout, wallet, direct, valuationMode, now),
+        clo: resolveClo(merchant.merchantId, amounts, wallet, direct, valuationMode, now),
       });
     }
 
@@ -241,7 +273,7 @@ function resolveCardAndClo(
 
 function resolveClo(
   merchantId: string,
-  grossCheckout: number,
+  amounts: CheckoutAmounts,
   wallet: UserWallet,
   card: ResolvedCardSpend,
   valuationMode: ValuationMode,
@@ -262,23 +294,24 @@ function resolveClo(
   let best: ResolvedClo | null = null;
 
   for (const offer of offers) {
-    const qualifies = grossCheckout >= offer.minSpend;
+    const counted = qualifyingAmount(offer, amounts);
+    const qualifies = counted >= offer.minSpend;
     let rebateValue = 0;
     let reason = qualifies
       ? "Meets minimum spend"
-      : `Needs $${offer.minSpend.toFixed(2)} checkout total (have $${grossCheckout.toFixed(2)})`;
+      : `Needs $${offer.minSpend.toFixed(2)} ${minSpendBasisLabel(offer)} (have $${counted.toFixed(2)})`;
 
     if (qualifies) {
       if (offer.offerType === "STATEMENT_CREDIT") {
         rebateValue = offer.rebateValue;
       } else if (offer.offerType === "PERCENT_BACK") {
-        rebateValue = grossCheckout * (offer.rebateValue / 100);
+        rebateValue = counted * (offer.rebateValue / 100);
         if (offer.maxRebateCap != null) {
           rebateValue = Math.min(rebateValue, offer.maxRebateCap);
         }
       } else if (offer.offerType === "BONUS_POINTS") {
         // rebateValue field = bonus points per dollar; value at user's Amex cpp
-        const pts = grossCheckout * offer.rebateValue;
+        const pts = counted * offer.rebateValue;
         const cpp =
           valuationMode === "CASH_ONLY" ? 1.0 : (wallet.cppByCurrency.AMEX_MR ?? 1.6);
         rebateValue = pts * (cpp / 100);
@@ -363,7 +396,12 @@ export function calculateStackForListing(
   const portal = findBestPortalForListing(product, listing, wallet, valuationMode);
   const { cardSpend, clo } = resolveCardAndClo(
     merchant,
-    grossCheckout,
+    {
+      merchandise: stickerPrice,
+      shipping: shippingCost,
+      tax: estimatedTax,
+      gross: grossCheckout,
+    },
     wallet,
     valuationMode,
     now
@@ -421,6 +459,10 @@ export function resolveProduct(query: string): CanonicalProduct | null {
       p.mpn.toLowerCase() === q
   );
   if (upcHit) return upcHit;
+
+  // Retailer SKU / ASIN (e.g. "B09XS7JWHH", Best Buy "6505727")
+  const skuHit = LISTINGS.find((l) => l.merchantSku.toLowerCase() === q);
+  if (skuHit) return PRODUCTS.find((p) => p.productId === skuHit.productId) ?? null;
 
   // Retailer URL: match the host AND the specific product (SKU or path),
   // never the host alone.
@@ -561,7 +603,7 @@ export function buildCheckoutRecipe(stack: StackBreakdown): CheckoutStep[] {
       : "";
     const minSpend =
       stack.clo?.qualifies && stack.clo.clo.minSpend > 0
-        ? ` Ensure your checkout total (including tax and shipping) is at least $${stack.clo.clo.minSpend.toFixed(2)}.`
+        ? ` Ensure the ${minSpendBasisLabel(stack.clo.clo)} is at least $${stack.clo.clo.minSpend.toFixed(2)}.`
         : "";
     steps.push({
       id: "pay-card",

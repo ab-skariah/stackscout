@@ -3,18 +3,24 @@ import { getPortalRateAudit } from "../src/lib/exclusion-engine";
 import { extractRulesLocally } from "../src/lib/llm-extraction";
 import {
   DEFAULT_WALLET,
+  CARD_LINKED_OFFERS,
   LISTINGS,
+  PORTAL_RATES,
   PRODUCTS,
 } from "../src/lib/seed-data";
 import {
   buildCheckoutRecipe,
+  qualifyingAmount,
   resolveProduct,
   searchAndStack,
 } from "../src/lib/stack-calculator";
-import type { UserWallet } from "../src/lib/types";
+import { formatAge, isStale } from "../src/lib/utils";
+import type { CardLinkedOffer, MinSpendBasis, UserWallet } from "../src/lib/types";
 
 // Fixed clock so offer expiry and promo windows don't make tests flaky.
 const NOW = new Date("2026-10-28T12:00:00Z");
+
+const PORTAL_TERMS_BEST_BUY = PORTAL_RATES.find((r) => r.rateId === "rate-rakuten-bestbuy")!.rawTermsText;
 
 const BASE_WALLET: UserWallet = {
   ...DEFAULT_WALLET,
@@ -161,11 +167,61 @@ describe("product resolution", () => {
   });
 });
 
-describe("checkout recipe", () => {
-  it("states the minimum spend against the full checkout total", () => {
+describe("minimum-spend basis", () => {
+  const amounts = { merchandise: 359, shipping: 10, tax: 28.72, gross: 397.72 };
+  const offer = (basis?: MinSpendBasis): CardLinkedOffer => ({
+    cloId: "test",
+    issuer: "AMEX_OFFERS",
+    merchantId: "merch-bloomies",
+    offerType: "STATEMENT_CREDIT",
+    minSpend: 380,
+    minSpendBasis: basis,
+    rebateValue: 50,
+    maxRebateCap: null,
+    isTargeted: true,
+    expirationDate: "2026-12-31",
+    description: "test offer",
+  });
+
+  it("measures each basis differently, defaulting to item price only", () => {
+    expect(qualifyingAmount(offer(), amounts)).toBe(359);
+    expect(qualifyingAmount(offer("MERCHANDISE"), amounts)).toBe(359);
+    expect(qualifyingAmount(offer("MERCHANDISE_PLUS_TAX"), amounts)).toBeCloseTo(387.72, 2);
+    expect(qualifyingAmount(offer("GROSS"), amounts)).toBeCloseTo(397.72, 2);
+  });
+
+  it("qualifies an offer only when its own basis meets the minimum", () => {
+    // Moccamaster at Bloomingdale's: $359 item, free shipping, ~$28.72 tax.
+    const run = (basis?: MinSpendBasis) => {
+      const test = { ...offer(basis), cloId: "test-min-spend" };
+      CARD_LINKED_OFFERS.push(test);
+      try {
+        return search("Technivorm Moccamaster", {
+          ownedCardIds: ["card-amex-plat"],
+          assumedTargetedCloIds: ["test-min-spend"],
+        })["Bloomingdale's"].clo;
+      } finally {
+        CARD_LINKED_OFFERS.pop();
+      }
+    };
+    expect(run("MERCHANDISE")).toBeNull(); // $359 < $380
+    expect(run("MERCHANDISE_PLUS_TAX")?.clo.cloId).toBe("test-min-spend"); // $387.72 >= $380
+    expect(run("GROSS")?.clo.cloId).toBe("test-min-spend");
+  });
+
+  it("applies percent-back to the same amount the minimum is measured on", () => {
+    const stack = search("Technivorm Moccamaster", {
+      ownedCardIds: ["card-chase-fu"],
+      assumedTargetedCloIds: ["clo-chase-crate-10pct"],
+    })["Crate & Barrel"];
+    // Chase counts sales tax; 10% of (359 + tax), capped at $30.
+    expect(stack.clo?.rebateValue).toBe(30);
+  });
+
+  it("explains the basis in the checkout recipe", () => {
     const stack = search("De'Longhi Magnifica")["Bloomingdale's"];
     const last = buildCheckoutRecipe(stack).at(-1)!;
-    expect(last.body).toContain("including tax and shipping");
+    expect(last.body).toContain("item price before tax and shipping");
     expect(last.body).not.toContain("pre-tax");
   });
 });
@@ -180,3 +236,97 @@ describe("terms extraction", () => {
     expect(exclusion_rules.some((r) => r.target_type === "CATEGORY")).toBe(true);
   });
 });
+
+describe("terms extraction details", () => {
+  it("does not emit duplicate rules", () => {
+    const terms = PORTAL_TERMS_BEST_BUY;
+    const { exclusion_rules } = extractRulesLocally(terms);
+    const keys = exclusion_rules.map((r) => `${r.target_type}|${r.target_value}|${r.override_rate}`);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("reads promo-code stackability from what the terms actually say", () => {
+    expect(extractRulesLocally("5% cash back. Promo codes are allowed.").stacks_with_promo_codes).toBe(true);
+    expect(extractRulesLocally("5% cash back. Coupon codes do not void cashback.").stacks_with_promo_codes).toBe(true);
+    expect(extractRulesLocally("5% cash back.").stacks_with_promo_codes).toBe(true);
+    expect(extractRulesLocally("5% cash back. Unlisted promo codes void cashback.").stacks_with_promo_codes).toBe(false);
+    expect(extractRulesLocally("5% cash back. Coupons not listed on Rakuten void cashback.").stacks_with_promo_codes).toBe(false);
+    expect(extractRulesLocally("5% cash back. Promo codes are not allowed.").stacks_with_promo_codes).toBe(false);
+  });
+});
+
+describe("quick wins", () => {
+  it("resolves a bare ASIN or retailer SKU", () => {
+    expect(resolveProduct("B09XS7JWHH")?.productId).toBe("prod-sony-xm5");
+    expect(resolveProduct("b09xs7jwhh")?.productId).toBe("prod-sony-xm5");
+    expect(resolveProduct("6482023")?.productId).toBe("prod-dyson-v15");
+  });
+
+  it("exposes the fallback rate and any new-member bonus on the portal result", () => {
+    const rakuten = search("Technivorm Moccamaster")["Bloomingdale's"].portal;
+    expect(rakuten?.portalName).toBe("Rakuten");
+    expect(rakuten?.fallbackRate).toBe(10);
+    expect(rakuten?.newUserBonus).toContain("$50");
+    const topcashback = search("Technivorm Moccamaster")["Crate & Barrel"].portal;
+    expect(topcashback?.newUserBonus).toBeUndefined();
+  });
+
+  it("formats price age and flags stale prices", () => {
+    const now = new Date("2026-10-28T12:00:00Z");
+    expect(formatAge("2026-10-28T11:30:00Z", now)).toBe("30 min ago");
+    expect(formatAge("2026-10-28T09:00:00Z", now)).toBe("3 hrs ago");
+    expect(formatAge("2026-10-26T12:00:00Z", now)).toBe("2 days ago");
+    expect(isStale("2026-10-28T09:00:00Z", now)).toBe(false);
+    expect(isStale("2026-10-25T12:00:00Z", now)).toBe(true);
+  });
+});
+
+describe("refurbished and pre-order exclusions", () => {
+  function audit(portalId: string, title: string, listingId = "list-xm5-bestbuy") {
+    const product = PRODUCTS.find((p) => p.productId === "prod-sony-xm5")!;
+    const listing = LISTINGS.find((l) => l.listingId === listingId)!;
+    return getPortalRateAudit(
+      portalId,
+      listing.merchantId,
+      { ...product, title },
+      listing,
+      BASE_WALLET,
+      "POINTS_MILES"
+    );
+  }
+
+  it("TopCashback excludes refurbished items at Best Buy, but not new ones", () => {
+    const refurb = audit("portal-topcashback", "Sony WH-1000XM5 Headphones (Refurbished)");
+    expect(refurb?.appliedRate).toBe(0);
+    expect(refurb?.matchedRule?.targetValue).toBe("Refurbished");
+    expect(audit("portal-topcashback", "Sony WH-1000XM5 Headphones")?.appliedRate).toBe(1);
+  });
+
+  it("does not invent exclusions for portals whose terms don't list them", () => {
+    // Rakuten's seeded Best Buy terms say nothing about refurbished items.
+    expect(audit("portal-rakuten", "Sony WH-1000XM5 (Refurbished)")?.appliedRate).toBe(1);
+  });
+
+  it("matches keywords regardless of hyphens and spaces", () => {
+    const rate = audit("portal-rakuten", "Best Buy Gift-Card $50");
+    expect(rate?.matchedRule?.targetType).toBe("GIFT_CARD");
+  });
+
+  it("extracts refurbished / pre-order exclusions only when the terms exclude them", () => {
+    const rules = (terms: string) =>
+      extractRulesLocally(terms).exclusion_rules
+        .filter((r) => r.target_type === "SKU_KEYWORD")
+        .map((r) => r.target_value);
+    expect(rules("Up to 2%. Gift cards and refurbished products excluded.")).toEqual(["Refurbished"]);
+    expect(rules("Pre-orders are not eligible for cash back. Refurbished items earn 2%.")).toEqual(["Pre-order"]);
+    expect(rules("Up to 2% on everything.")).toEqual([]);
+  });
+
+  it("the seeded TopCashback terms text and rules agree", () => {
+    const rate = PORTAL_RATES.find((r) => r.rateId === "rate-tc-bestbuy")!;
+    const extracted = extractRulesLocally(rate.rawTermsText).exclusion_rules;
+    expect(extracted.some((r) => r.target_value === "Refurbished")).toBe(true);
+    expect(extracted.some((r) => r.target_type === "GIFT_CARD")).toBe(true);
+  });
+});
+

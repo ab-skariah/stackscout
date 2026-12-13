@@ -2,6 +2,14 @@ export type RateType = "PERCENTAGE" | "FLAT_AMOUNT";
 export type ExclusionTargetType = "BRAND" | "CATEGORY" | "SKU_KEYWORD" | "GIFT_CARD";
 export type CloOfferType = "STATEMENT_CREDIT" | "PERCENT_BACK" | "BONUS_POINTS";
 export type PaymentMethodReq = "ANY" | "APPLE_PAY" | "PAYPAL";
+/**
+ * What counts toward a card-linked offer's minimum spend (and what its percent
+ * or points rebate is calculated on). Issuers differ per offer.
+ * - MERCHANDISE: item price only (before tax and shipping)
+ * - MERCHANDISE_PLUS_TAX: item price plus sales tax
+ * - GROSS: item price plus shipping plus sales tax (the full charge)
+ */
+export type MinSpendBasis = "MERCHANDISE" | "MERCHANDISE_PLUS_TAX" | "GROSS";
 export type ValuationMode = "POINTS_MILES" | "CASH_ONLY";
 export type SortMode = "NET_EFFECTIVE" | "STICKER" | "MAX_POINTS";
 
@@ -104,6 +112,8 @@ export interface CardLinkedOffer {
   merchantId: string;
   offerType: CloOfferType;
   minSpend: number;
+  /** Defaults to MERCHANDISE (the conservative reading) when omitted. */
+  minSpendBasis?: MinSpendBasis;
   rebateValue: number;
   maxRebateCap: number | null;
   isTargeted: boolean;
@@ -131,9 +141,13 @@ export interface ResolvedPortalRate {
   portalName: string;
   rewardCurrency: string;
   headlineRate: number;
+  /** Rate earned on "all other purchases" when no exclusion rule applies. */
+  fallbackRate: number;
   appliedRate: number;
   rateType: RateType;
   stacksWithPromoCodes: boolean;
+  /** Portal sign-up promo for new members, if one is running. */
+  newUserBonus?: string;
   matchedRule: PortalExclusionRule | null;
   appliedReason: string;
   allRules: PortalExclusionRule[];
